@@ -32,7 +32,14 @@ func (noteX) Extract(_ context.Context, e *model.Event, tx *store.Tx, _ config.C
 		t = model.Note
 	}
 	sum := sha256.Sum256([]byte(text))
-	m := projectMemory(e, t, hex.EncodeToString(sum[:]), text, nil, model.Active)
+	body := map[string]any{}
+	if why := str(e.Payload, "why"); why != "" {
+		body["why"] = why
+	}
+	if files := strList(e.Payload["files"]); len(files) > 0 {
+		body["files"] = files
+	}
+	m := projectMemory(e, t, hex.EncodeToString(sum[:]), text, body, model.Active)
 	m.Confidence = 0.9
 	if c, ok := e.Payload["confidence"].(float64); ok && c > 0 && c <= 1 {
 		m.Confidence = c

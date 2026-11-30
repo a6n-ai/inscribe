@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/a6n-ai/inscribe"
 	"github.com/a6n-ai/inscribe/internal/feedback"
+	"github.com/a6n-ai/inscribe/internal/graph"
 	"github.com/a6n-ai/inscribe/internal/recall"
+	"github.com/a6n-ai/inscribe/internal/store"
 	"github.com/a6n-ai/inscribe/model"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	_ "modernc.org/sqlite"
@@ -140,6 +143,138 @@ func TestMCPScrubsRemember(t *testing.T) {
 	out, _ := call(t, cs, "recall", map[string]any{"query": "deploy key", "project": proj})
 	if strings.Contains(out, secret) {
 		t.Fatalf("secret recalled: %q", out)
+	}
+}
+
+func TestMCPRememberWhyAndFiles(t *testing.T) {
+	proj := t.TempDir()
+	h := openInscribe(t, proj)
+	cs := connect(t, h, proj)
+	out, isErr := call(t, cs, "remember", map[string]any{"text": "barrel flags give 1% on Turbopack", "type": "decision", "project": proj,
+		"why": "measured on the tiffin-grab build", "files": []string{"next.config.ts", filepath.Join(proj, "app", "page.tsx")}})
+	if isErr {
+		t.Fatalf("remember failed: %s", out)
+	}
+	ms, _ := h.List(context.Background(), inscribe.ListFilter{})
+	if len(ms) != 1 {
+		t.Fatalf("memories = %+v", ms)
+	}
+	files, _ := ms[0].Body["files"].([]any)
+	if ms[0].Body["why"] != "measured on the tiffin-grab build" || len(files) != 2 || files[0] != "next.config.ts" || files[1] != "app/page.tsx" {
+		t.Fatalf("body = %+v", ms[0].Body)
+	}
+}
+
+// graphProject is a git repo with src/a.ts importing src/b.ts, a graph built into home, and a server on it.
+func graphProject(t *testing.T, build bool) (*inscribe.Inscribe, *mcp.ClientSession, string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	proj, home := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("git", "-C", proj, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	for name, body := range map[string]string{
+		"src/a.ts": "import { b } from \"./b\";\nexport function A() {}\nexport function Dup() {}\n",
+		"src/b.ts": "export const b = 1;\nexport function Dup() {}\n",
+	} {
+		p := filepath.Join(proj, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := openAt(t, home, proj)
+	if build {
+		st, err := store.Open(filepath.Join(home, "inscribe.db"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if _, err := graph.Build(context.Background(), st, proj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h, connect(t, h, proj), proj
+}
+
+func TestMCPGraphFile(t *testing.T) {
+	h, cs, proj := graphProject(t, true)
+	if _, err := h.Remember(context.Background(), "b.ts is the shared constant home", model.Decision, model.ProjectScope, proj, inscribe.WithFiles([]string{"src/b.ts"})); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"src/b.ts", filepath.Join(proj, "src", "b.ts")} {
+		out, isErr := call(t, cs, "graph", map[string]any{"path": path})
+		if isErr {
+			t.Fatalf("graph %s failed: %s", path, out)
+		}
+		for _, want := range []string{"src/b.ts", "imported by: src/a.ts", "b (const", "b.ts is the shared constant home"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("graph %s lacks %q:\n%s", path, want, out)
+			}
+		}
+	}
+	out, _ := call(t, cs, "graph", map[string]any{"path": "src/a.ts"})
+	if !strings.Contains(out, "imports: src/b.ts") {
+		t.Fatalf("a.ts output:\n%s", out)
+	}
+}
+
+func TestMCPGraphSymbol(t *testing.T) {
+	_, cs, _ := graphProject(t, true)
+	out, isErr := call(t, cs, "graph", map[string]any{"symbol": "A"})
+	if isErr || !strings.Contains(out, "src/a.ts") || !strings.Contains(out, "imports: src/b.ts") {
+		t.Fatalf("symbol A: err=%v\n%s", isErr, out)
+	}
+	out, isErr = call(t, cs, "graph", map[string]any{"symbol": "Dup"})
+	if isErr || !strings.Contains(out, "src/a.ts:3") || !strings.Contains(out, "src/b.ts:2") || !strings.Contains(out, "pass path") {
+		t.Fatalf("ambiguous symbol: err=%v\n%s", isErr, out)
+	}
+	if out, isErr := call(t, cs, "graph", map[string]any{"symbol": "Nope"}); !isErr || !strings.Contains(out, "no symbol") {
+		t.Fatalf("unknown symbol: err=%v\n%s", isErr, out)
+	}
+}
+
+func TestMCPGraphRefusals(t *testing.T) {
+	_, cs, _ := graphProject(t, true)
+	for name, args := range map[string]map[string]any{
+		"nothing given":   {},
+		"escapes project": {"path": "../../etc/passwd"},
+		"absolute":        {"path": "/etc/passwd"},
+		"unknown file":    {"path": "src/nope.ts"},
+	} {
+		if out, isErr := call(t, cs, "graph", args); !isErr {
+			t.Errorf("%s: accepted: %s", name, out)
+		}
+	}
+}
+
+func TestMCPGraphNotBuiltIsNotAnError(t *testing.T) {
+	_, cs, _ := graphProject(t, false)
+	out, isErr := call(t, cs, "graph", map[string]any{"path": "src/a.ts"})
+	if isErr || !strings.Contains(out, "not built") {
+		t.Fatalf("err=%v out=%q", isErr, out)
+	}
+}
+
+func TestMCPRememberRejectsBadLesson(t *testing.T) {
+	proj := t.TempDir()
+	cs := connect(t, openInscribe(t, proj), proj)
+	long := strings.Repeat("w", 501)
+	for name, args := range map[string]map[string]any{
+		"file escapes project": {"text": "a", "files": []string{"../../etc/passwd"}},
+		"absolute outside":     {"text": "a", "files": []string{"/etc/passwd"}},
+		"why too long":         {"text": "a", "why": long},
+		"too many files":       {"text": "a", "files": []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}},
+		"why without text":     {"text": "", "why": "because"},
+	} {
+		args["project"] = proj
+		if out, isErr := call(t, cs, "remember", args); !isErr {
+			t.Errorf("%s: accepted: %s", name, out)
+		}
 	}
 }
 
@@ -270,7 +405,7 @@ func TestMCPToolsAnnotatedForAutoMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	readOnly := map[string]bool{"recall": true, "why": true, "remember": false, "forget": false}
+	readOnly := map[string]bool{"recall": true, "why": true, "graph": true, "remember": false, "forget": false}
 	for _, tool := range res.Tools {
 		a := tool.Annotations
 		if a == nil || a.OpenWorldHint == nil || *a.OpenWorldHint || a.ReadOnlyHint != readOnly[tool.Name] {

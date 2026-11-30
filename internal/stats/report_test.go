@@ -61,6 +61,65 @@ func TestReportSourceSplit(t *testing.T) {
 	}
 }
 
+func (e *env) typed(t *testing.T, id string, typ model.MemoryType) {
+	t.Helper()
+	if _, err := e.db.Exec(`UPDATE memories SET type = ? WHERE id = ?`, string(typ), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReportRatedByType(t *testing.T) {
+	e := newEnv(t)
+	cmd, co := e.memory(t, "cmd"), e.memory(t, "co")
+	e.typed(t, cmd, model.Command)
+	e.typed(t, co, model.Cochange)
+	e.outcome(t, cmd, "s1", "agent", lbl(1))
+	e.outcome(t, cmd, "s2", "agent", lbl(1))
+	e.outcome(t, cmd, "s3", "agent_wrong", lbl(0))
+	e.outcome(t, co, "s4", "agent", lbl(0))
+	e.outcome(t, "gone", "s5", "agent", lbl(0))
+	e.outcome(t, cmd, "s6", "full_command", lbl(1))
+	e.outcome(t, cmd, "s7", "closed_unlabeled", sql.NullInt64{})
+	got := build(t, e, reportCfg).Measured.RatedByType
+	want := []TypeRate{{"command", 3, 2}, {"cochange", 1, 0}, {"unknown", 1, 0}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %+v want %+v", got, want)
+		}
+	}
+	if txt := Text(build(t, e, reportCfg), false); !strings.Contains(txt, "by type") || !strings.Contains(txt, "command 2/3") {
+		t.Fatalf("text:\n%s", txt)
+	}
+}
+
+func TestReportLessonCount(t *testing.T) {
+	e := newEnv(t)
+	for i, row := range []struct {
+		ts      int
+		payload string
+	}{
+		{100, `{"text":"a","why":"measured"}`},
+		{200, `{"text":"b","why":"seen twice"}`},
+		{300, `{"text":"c"}`},
+		{1 << 41, `{"text":"d","why":"outside window"}`},
+	} {
+		if _, err := e.db.Exec(`INSERT INTO events(ts, stored_ts, agent, session, project, kind, payload, digest) VALUES (?, 0, 'cli', 'cli', 'p', 'remembered', ?, ?)`,
+			row.ts, row.payload, fmt.Sprint("lesson", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := build(t, e, reportCfg)
+	if r.Measured.Lessons != 2 {
+		t.Fatalf("lessons = %d, want 2", r.Measured.Lessons)
+	}
+	if txt := Text(r, false); !strings.Contains(txt, "lessons") {
+		t.Fatalf("text:\n%s", txt)
+	}
+}
+
 func TestReportHiddenEstimate(t *testing.T) {
 	e := newEnv(t)
 	for i := range 15 {

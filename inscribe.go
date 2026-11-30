@@ -24,6 +24,7 @@ import (
 	"github.com/a6n-ai/inscribe/internal/consolidate"
 	"github.com/a6n-ai/inscribe/internal/extract"
 	"github.com/a6n-ai/inscribe/internal/feedback"
+	"github.com/a6n-ai/inscribe/internal/graph"
 	"github.com/a6n-ai/inscribe/internal/importer"
 	"github.com/a6n-ai/inscribe/internal/recall"
 	"github.com/a6n-ai/inscribe/internal/retention"
@@ -214,10 +215,26 @@ func (h *Inscribe) Recall(ctx context.Context, q Query) ([]Line, error) {
 	return recall.Recall(ctx, h.store, h.source(), h.cfg.Recall, q, time.Now())
 }
 
+// RememberOpt adds detail to a remembered lesson.
+type RememberOpt func(payload map[string]any)
+
+// WithWhy keeps the reason behind a lesson; it is stored in the memory body, not its text.
+func WithWhy(why string) RememberOpt {
+	return func(p map[string]any) { p["why"] = why }
+}
+
+// WithFiles ties a lesson to project-relative file paths.
+func WithFiles(files []string) RememberOpt {
+	return func(p map[string]any) { p["files"] = files }
+}
+
 // Remember stores text as a memory and returns its ID.
-func (h *Inscribe) Remember(ctx context.Context, text string, t MemoryType, scope ScopeKind, project string) (string, error) {
-	err := h.Capture(ctx, Event{Agent: "cli", Session: "cli", Project: project, Kind: model.Remembered,
-		Payload: map[string]any{"text": text, "type": string(t), "scope": string(scope)}})
+func (h *Inscribe) Remember(ctx context.Context, text string, t MemoryType, scope ScopeKind, project string, opts ...RememberOpt) (string, error) {
+	payload := map[string]any{"text": text, "type": string(t), "scope": string(scope)}
+	for _, o := range opts {
+		o(payload)
+	}
+	err := h.Capture(ctx, Event{Agent: "cli", Session: "cli", Project: project, Kind: model.Remembered, Payload: payload})
 	if err != nil {
 		return "", err
 	}
@@ -230,6 +247,10 @@ func (h *Inscribe) Remember(ctx context.Context, text string, t MemoryType, scop
 	}
 	if len(ms) == 0 {
 		return "", errors.New("inscribe: remembered text was not stored (database busy or event excluded)")
+	}
+	// Best effort: the lesson is saved either way, and the next graph build links files it missed.
+	if files, _ := payload["files"].([]string); len(files) > 0 && scope == model.ProjectScope {
+		_, _ = graph.LinkFiles(ctx, h.store, project, ms[0].ID, files)
 	}
 	return ms[0].ID, nil
 }

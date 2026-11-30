@@ -348,6 +348,12 @@ func followUps(event string, e inscribe.Event, auto bool) error {
 		if err := spawnStatsIngest(e); err != nil {
 			return err
 		}
+		// The build checks graph.auto itself, so a global opt-out needs no config read here.
+		if e.Project != "" {
+			if err := spawnDetached("graph", "build", "--auto", "--project", e.Project); err != nil {
+				return err
+			}
+		}
 		if auto {
 			return spawnDetached("consolidate", "--catch-up", "--agent", e.Agent)
 		}

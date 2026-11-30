@@ -15,7 +15,7 @@ import (
 )
 
 const usage = `usage: inscribe <command> [args]
-commands: setup, hook, install, uninstall, recall, remember, forget, why, list, doctor, import, retention, consolidate, score, stats, serve, undo, sync, mcp, update, version`
+commands: setup, hook, install, uninstall, recall, remember, forget, why, list, doctor, import, retention, consolidate, score, graph, stats, serve, undo, sync, mcp, update, version`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
@@ -60,6 +60,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = consolidateCmd(args[1:], stdout)
 	case "score":
 		err = scoreCmd(args[1:], stdout)
+	case "graph":
+		err = graphCmd(args[1:], stdout)
 	case "serve":
 		err = serveCmd(args[1:], stdout)
 	case "undo":

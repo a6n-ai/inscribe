@@ -26,13 +26,17 @@ const (
 	maxQuery   = 2000
 	// maxEvidence caps one why line so a long commit heredoc stays a glance.
 	maxEvidence = 240
+	maxWhy      = 500
+	maxFiles    = 10
 )
 
 type rememberIn struct {
-	Text    string `json:"text" jsonschema:"the memory to keep, at most 2000 characters"`
-	Type    string `json:"type,omitempty" jsonschema:"note, preference or decision (default note)"`
-	Scope   string `json:"scope,omitempty" jsonschema:"project or global (default project)"`
-	Project string `json:"project,omitempty" jsonschema:"optional; a directory inside this session's folder, resolved to its git root. Omit to use the session project. Recall always adds global memories"`
+	Text    string   `json:"text" jsonschema:"the memory to keep, at most 2000 characters"`
+	Type    string   `json:"type,omitempty" jsonschema:"note, preference or decision (default note)"`
+	Scope   string   `json:"scope,omitempty" jsonschema:"project or global (default project)"`
+	Project string   `json:"project,omitempty" jsonschema:"optional; a directory inside this session's folder, resolved to its git root. Omit to use the session project. Recall always adds global memories"`
+	Why     string   `json:"why,omitempty" jsonschema:"optional; why this is true or how it was learned, at most 500 characters"`
+	Files   []string `json:"files,omitempty" jsonschema:"optional; up to 10 files inside the project this applies to"`
 }
 
 type recallIn struct {
@@ -65,6 +69,7 @@ func New(h *inscribe.Inscribe, project string) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "recall", Description: "Recall memories relevant to a query or the session start.", Annotations: read}, recallTool(h, project))
 	mcp.AddTool(s, &mcp.Tool{Name: "forget", Description: "Mark a memory forgotten. Data is kept.", Annotations: write}, forgetTool(h, project))
 	mcp.AddTool(s, &mcp.Tool{Name: "why", Description: "Show the events that evidence a memory.", Annotations: read}, whyTool(h, project))
+	mcp.AddTool(s, &mcp.Tool{Name: "graph", Description: "Show where a file or symbol sits in this project's code graph: its symbols, the files it imports and that import it, and the memories attached to it.", Annotations: read}, graphTool(h, project))
 	mcp.AddTool(s, &mcp.Tool{Name: "feedback", Description: "Answer an inscribe feedback question: for each memory it lists, whether you used it, whether it helped, and why.", Annotations: answer}, feedbackTool(h, project))
 	return s
 }
@@ -136,12 +141,48 @@ func rememberTool(h *inscribe.Inscribe, project string) mcp.ToolHandlerFor[remem
 		if err != nil {
 			return nil, nil, err
 		}
-		id, err := h.Remember(ctx, in.Text, t, scope, in.Project)
+		var opts []inscribe.RememberOpt
+		if in.Why != "" {
+			if utf8.RuneCountInString(in.Why) > maxWhy {
+				return nil, nil, fmt.Errorf("why is over %d characters", maxWhy)
+			}
+			opts = append(opts, inscribe.WithWhy(in.Why))
+		}
+		if len(in.Files) > 0 {
+			files, err := lessonFiles(in.Files, in.Project)
+			if err != nil {
+				return nil, nil, err
+			}
+			opts = append(opts, inscribe.WithFiles(files))
+		}
+		id, err := h.Remember(ctx, in.Text, t, scope, in.Project, opts...)
 		if err != nil {
 			return nil, nil, err
 		}
 		return textResult(id), nil, nil
 	}
+}
+
+// lessonFiles returns files as clean slash paths relative to project. A file outside it is an error.
+func lessonFiles(files []string, project string) ([]string, error) {
+	if len(files) > maxFiles {
+		return nil, fmt.Errorf("files is over %d entries", maxFiles)
+	}
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		if f == "" {
+			return nil, errors.New("files has an empty entry")
+		}
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(project, f)
+		}
+		rel, err := filepath.Rel(project, f)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == "." {
+			return nil, fmt.Errorf("file %q is not inside the project", f)
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out, nil
 }
 
 // memoryKind checks the type and scope arguments and applies their defaults.

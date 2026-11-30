@@ -25,6 +25,13 @@ type Rate struct {
 
 type Penalty = store.Penalty
 
+// TypeRate is the agent-rated hit count of one memory type.
+type TypeRate struct {
+	Type  string `json:"type"`
+	Rated int    `json:"rated"`
+	Hits  int    `json:"hits"`
+}
+
 type Count struct {
 	MemoryID string `json:"memory_id"`
 	N        int    `json:"n"`
@@ -39,6 +46,8 @@ type Measured struct {
 	Shown              int             `json:"shown"`
 	Wrong              int             `json:"wrong"`
 	Rated              int             `json:"rated"`
+	RatedByType        []TypeRate      `json:"rated_by_type"`
+	Lessons            int             `json:"lessons"`
 	Penalized          []Penalty       `json:"penalized"`
 	Asks               int             `json:"asks"`
 	AsksAnswered       int             `json:"asks_answered"`
@@ -242,6 +251,42 @@ func outcomes(st *store.Store, w store.Window, m *Measured) error {
 			m.Wrong += c.N
 		}
 	}
+	if m.Lessons, err = st.LessonCount(w); err != nil {
+		return err
+	}
+	return ratedByType(st, w, m)
+}
+
+// ratedByType counts agent-rated lines per memory type, most rated first.
+func ratedByType(st *store.Store, w store.Window, m *Measured) error {
+	rows, err := st.OutcomeCountsByType(w)
+	if err != nil {
+		return err
+	}
+	by := map[string]*TypeRate{}
+	for _, c := range rows {
+		if sourceOfReason[c.Reason] != "agent" || c.Label < 0 {
+			continue
+		}
+		tr := by[c.Type]
+		if tr == nil {
+			tr = &TypeRate{Type: c.Type}
+			by[c.Type] = tr
+		}
+		tr.Rated += c.N
+		if c.Label == 1 {
+			tr.Hits += c.N
+		}
+	}
+	for _, tr := range by {
+		m.RatedByType = append(m.RatedByType, *tr)
+	}
+	slices.SortFunc(m.RatedByType, func(a, b TypeRate) int {
+		if a.Rated != b.Rated {
+			return b.Rated - a.Rated
+		}
+		return strings.Compare(a.Type, b.Type)
+	})
 	return nil
 }
 
@@ -423,6 +468,15 @@ func Text(r Report, explain bool) string {
 	}
 	parts = append(parts, fmt.Sprintf("unlabeled %d", m.Unlabeled))
 	line("hits", "%s", strings.Join(parts, " · "))
+
+	parts = nil
+	for _, tr := range m.RatedByType {
+		parts = append(parts, fmt.Sprintf("%s %d/%d%s", tr.Type, tr.Hits, tr.Rated, pct(tr.Hits, tr.Rated)))
+	}
+	if len(parts) > 0 {
+		line("by type", "%s (agent-rated)", strings.Join(parts, " · "))
+	}
+	line("lessons", "%d remembered with a why", m.Lessons)
 
 	reasons := map[string]int{}
 	for _, rt := range m.Rates {

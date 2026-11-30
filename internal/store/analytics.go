@@ -261,6 +261,42 @@ func (s *Store) OutcomeCounts(w Window) ([]OutcomeCount, error) {
 	return out, rows.Err()
 }
 
+// LessonCount counts remembered events in the window that carry a why.
+func (s *Store) LessonCount(w Window) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM events
+		WHERE kind = ? AND ts >= ? AND ts < ? AND (? = '' OR project = ?) AND json_extract(payload, '$.why') IS NOT NULL`,
+		string(model.Remembered), w.From, w.To, w.Project, w.Project).Scan(&n)
+	return n, err
+}
+
+type TypeOutcome struct {
+	Type, Reason string
+	Label, N     int
+}
+
+// OutcomeCountsByType counts outcomes in the window by memory type, reason and label;
+// a memory that is gone counts as type "unknown" and Label is -1 for unlabeled.
+func (s *Store) OutcomeCountsByType(w Window) ([]TypeOutcome, error) {
+	rows, err := s.db.Query(`SELECT coalesce(m.type, 'unknown'), o.reason, coalesce(o.label, -1), count(*)
+		FROM score_outcomes o JOIN sessions s ON s.id = o.session LEFT JOIN memories m ON m.id = o.memory_id
+		WHERE o.ts >= ? AND o.ts < ? AND (? = '' OR s.project = ?)
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, w.From, w.To, w.Project, w.Project)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []TypeOutcome
+	for rows.Next() {
+		var c TypeOutcome
+		if err := rows.Scan(&c.Type, &c.Reason, &c.Label, &c.N); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // MemoryKeyText returns a memory's key and text, or "" for both when it is gone.
 func (s *Store) MemoryKeyText(id string) (key, text string, err error) {
 	err = s.db.QueryRow(`SELECT key, text FROM memories WHERE id = ?`, id).Scan(&key, &text)

@@ -4,6 +4,8 @@ Measured
   injected       SessionStart 1.2k tok · UserPromptSubmit 3.4k tok · PostToolUseFailure 210 tok · feedback_ask 380 tok
   session-start  42 lines, 1.2k tok (cost only, not labeled)
   hits           rule 0/28 (0%) · agent 4/9 (44%) · review 11/56 (20%) · unlabeled 17
+  by type        command 4/6 (67%) · note 0/3 (0%) (agent-rated)
+  lessons        2 remembered with a why
   misses         forgotten 28 · agent 3 · review 34 · agent_wrong 2 · review_wrong 11
   wrong          13/65 rated (20%) · penalized: m_ab12 0.2, m_cd34 0.05
   feedback asks  1/1 answered · 11 agent-rated rows

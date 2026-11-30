@@ -17,6 +17,23 @@ func str(p map[string]any, k string) string {
 	return s
 }
 
+// strList returns v as strings: a []string, or a []any from decoded JSON, skipping non-strings.
+func strList(v any) []string {
+	switch l := v.(type) {
+	case []string:
+		return l
+	case []any:
+		var out []string
+		for _, x := range l {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 // intVal returns p[k] as an int. Payloads decoded from JSON hold float64.
 func intVal(p map[string]any, k string) (int, bool) {
 	switch v := p[k].(type) {

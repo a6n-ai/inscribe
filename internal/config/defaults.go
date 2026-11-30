@@ -10,5 +10,6 @@ func Defaults() Config {
 		Scrub:       ScrubCfg{Patterns: []string{}},
 		Exclude:     ExcludeCfg{Paths: []string{}},
 		Stats:       StatsCfg{SessionLine: true, HoldoutMinSample: 100, IdleMinutes: 5},
+		Graph:       GraphCfg{Auto: true},
 	}
 }

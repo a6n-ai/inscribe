@@ -113,6 +113,8 @@ fails processing is quarantined in `spool/bad` while the rest commit.
     inscribe undo RUN_ID
     inscribe sync --agent claude-code|codex|gemini [--project P] [--include-global]
     inscribe score (train|show [--outcomes]|replay [--days N]|combine --dir DIR)
+    inscribe graph build [--project DIR] [--auto]
+    inscribe graph status [--project DIR]
     inscribe stats [--days N] [--all] [--explain] [--json]
     inscribe stats ingest --catch-up [--limit N]
     inscribe serve [--addr 127.0.0.1:7331]
@@ -156,9 +158,12 @@ Recall settings in `[recall]` beyond the budgets:
 | `subagent_skip` | `["Explore", "Plan", "claude-code-guide", "statusline-setup", "web-fetch"]` | Subagent types that get no injection. Each subagent injection records its type. |
 | `cross_project` | `0.6` | Score scale for notes, decisions, fixes and project facts from your other projects on a prompt, and lets MCP `recall` read another project; `0` keeps recall inside the current project. Only the global `config.toml` may set it. |
 
-`inscribe mcp` serves `remember`, `recall`, `forget`, `why` and `feedback` for the project it
+`inscribe mcp` serves `remember`, `recall`, `forget`, `why`, `graph` and `feedback` for the project it
 starts in (the git root of its working directory). Every argument except the
-text or query is optional. A tool call may name a directory inside that project,
+text or query is optional. `remember` also takes `why` (up to 500 characters: why this
+is true or how it was learned) and `files` (up to 10 files inside the project it applies
+to). Both are kept in the memory's body; the injected line stays the short text. `graph` is read-only: given a `path` or a `symbol` it returns the file's symbols,
+the files it imports and that import it, and the memories attached to it. A tool call may name a directory inside that project,
 such as a repository under a workspace folder; it resolves to that directory's git
 root. A relative path starts at the project. Sibling and parent projects are
 refused. `why` prints one short line per evidence event. Recall always merges global
@@ -218,6 +223,49 @@ schema version, how many ended Claude Code sessions have missing or unparsed usa
 a scrubber self-test, and pending spool files. It warns when
 claude-mem hooks are still in an agent's settings file.
 
+### Code graph
+
+At session start Inscribe builds a local graph of the project in the background: its
+files, their top-level symbols, and the imports between files. The hook never waits
+for it. An unchanged project takes tens of milliseconds to refresh, and a project of a
+few thousand files a couple of seconds the first time. It is stored in `inscribe.db`
+and never leaves your machine.
+
+- **What is read:** the files git lists (tracked, and untracked but not ignored) of the
+  project's git root. Nested repositories and worktrees are their own projects and are
+  left out, as are symlinks, binaries, minified or generated files, lockfiles, files
+  over 512 KB, and anything past 20,000 files. Go is read with `go/parser`; TypeScript
+  and JavaScript with regular expressions (top-level declarations only). Other text
+  files are nodes with no symbols.
+- **What resolves to an edge:** relative imports; Go imports of the root module's own
+  packages; non-relative imports through the nearest `tsconfig.json` or `jsconfig.json`
+  (`paths`, `baseUrl`, and relative `extends`); and packages declared by a `package.json`
+  inside the project (`exports`, `module`, `main`, `types`, with a fallback to `src/`
+  when the built entry is not committed). A name declared by two `package.json` files
+  is left unresolved.
+- **What does not:** npm packages, packages installed from another repository (such as
+  `@foundry/*` in a project that depends on the foundry repo), bundler aliases from
+  webpack or vite, `extends` of an npm package, and the `go.mod` of a nested module.
+  The graph is built per git root and has no edges across projects.
+- **Memories:** a memory saved with `files` is linked to those file nodes, and a
+  memory that replaces another is linked to it. A link to a file that was deleted or
+  renamed is kept and counted by `inscribe graph status`.
+- **Use:** the MCP `graph` tool and `inscribe graph status` read it. Recall does not
+  use it yet, so it changes nothing about what is injected.
+
+`inscribe graph build` refreshes the graph now; `--auto` is what the hook runs and
+does nothing when `graph.auto` is off. If a build of the same project is already
+running, a second one prints that and exits.
+
+The `[graph]` key, in the global `config.toml` only:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `auto` | `true` | Build the project's graph in the background at session start. |
+
+Upgrading applies migration 0012, which adds the graph tables. Older binaries then
+refuse the store, so do not downgrade without restoring a backup.
+
 ### Stats
 
 `inscribe stats` reports what Inscribe injected and what came of it, for this
@@ -232,7 +280,8 @@ What the numbers mean:
 
 - **Measured** figures are counts: tokens injected per hook, hit and miss
   labels, wrong ratings, feedback asks, memory use, store size, and usage.
-  Nothing in that block is a guess.
+  Nothing in that block is a guess. `by type` splits the agent-rated hits by memory
+  type, and `lessons` counts memories saved with a `why`.
 - **Estimated** tokens saved are a range, from rule-only labels (the low end) to
   every label (the high end). The range is hidden until at least 30 labeled hits
   exist.

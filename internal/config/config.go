@@ -24,6 +24,7 @@ type Config struct {
 	Exclude     ExcludeCfg     `toml:"exclude"`
 	Share       ShareCfg       `toml:"share"`
 	Stats       StatsCfg       `toml:"stats"`
+	Graph       GraphCfg       `toml:"graph"`
 	// Debug shows extra diagnostics, such as what each hook event saved. INSCRIBE_DEBUG=1 also turns it on.
 	Debug bool `toml:"debug"`
 }
@@ -44,6 +45,12 @@ type RecallCfg struct {
 	PromptMaxLines  int     `toml:"prompt_max_lines"`
 	PromptThreshold float64 `toml:"prompt_threshold"`
 	HalfLifeDays    float64 `toml:"half_life_days"`
+}
+
+// GraphCfg settings for the local code graph. Global-only: a repository must not switch it on or off.
+type GraphCfg struct {
+	// Auto builds the current project's graph in the background at session start.
+	Auto bool `toml:"auto"`
 }
 
 type ConsolidateCfg struct {

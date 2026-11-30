@@ -32,6 +32,7 @@ func TestDefaultsWithNoFiles(t *testing.T) {
 		Scrub:       ScrubCfg{Patterns: []string{}},
 		Exclude:     ExcludeCfg{Paths: []string{}},
 		Stats:       StatsCfg{SessionLine: true, HoldoutMinSample: 100, IdleMinutes: 5},
+		Graph:       GraphCfg{Auto: true},
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("defaults:\n got  %+v\n want %+v", c, want)

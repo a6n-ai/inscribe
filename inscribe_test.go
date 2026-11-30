@@ -3,11 +3,13 @@ package inscribe
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/a6n-ai/inscribe/internal/graph"
 	"github.com/a6n-ai/inscribe/internal/recall"
 	"github.com/a6n-ai/inscribe/internal/store"
 	"github.com/a6n-ai/inscribe/model"
@@ -48,6 +50,73 @@ func TestInscribeRememberWhyForget(t *testing.T) {
 	}
 	if ms, _ := h.List(ctx, store.ListFilter{}); len(ms) != 0 {
 		t.Fatalf("purged memory still listed: %+v", ms)
+	}
+}
+
+func TestRememberStoresWhyAndFiles(t *testing.T) {
+	ctx := context.Background()
+	h, err := Open(Options{Home: t.TempDir(), Caller: "inscribe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+
+	id, err := h.Remember(ctx, "barrel flags give 1% on Turbopack", model.Decision, model.ProjectScope, "/p",
+		WithWhy("measured on the tiffin-grab build"), WithFiles([]string{"next.config.ts"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := h.Remember(ctx, "plain note", model.Note, model.ProjectScope, "/p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := h.List(ctx, store.ListFilter{})
+	for _, m := range ms {
+		switch m.ID {
+		case id:
+			files, _ := m.Body["files"].([]any)
+			if m.Body["why"] != "measured on the tiffin-grab build" || len(files) != 1 || files[0] != "next.config.ts" || m.Text != "barrel flags give 1% on Turbopack" {
+				t.Fatalf("lesson = %+v text %q", m.Body, m.Text)
+			}
+		case plain:
+			if _, ok := m.Body["why"]; ok {
+				t.Fatalf("plain note has a why: %+v", m.Body)
+			}
+			if _, ok := m.Body["files"]; ok {
+				t.Fatalf("plain note has files: %+v", m.Body)
+			}
+		}
+	}
+}
+
+func TestRememberLinksFilesToTheGraph(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Skipf("git: %v %s", err, out)
+	}
+	h, err := Open(Options{Home: t.TempDir(), Caller: "inscribe", Project: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	if _, err := graph.Build(ctx, h.store, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Remember(ctx, "a.go is the entry point", model.Decision, model.ProjectScope, root, WithFiles([]string{"a.go"})); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := h.store.GraphCounts(root); c.Linked != 1 {
+		t.Fatalf("counts = %+v, want the lesson linked to a.go", c)
+	}
+	if _, err := h.Remember(ctx, "unlinked global tip", model.Preference, model.Global, "", WithFiles([]string{"a.go"})); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := h.store.GraphCounts(root); c.Linked != 1 {
+		t.Fatalf("a global memory was linked to a project file: %+v", c)
 	}
 }
 
