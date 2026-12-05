@@ -57,8 +57,7 @@ Drop `--purge` to keep your data. If setup disabled claude-mem, re-enable it wit
 hook, and writes a one-time backup beside it. Invalid JSON is refused and left
 untouched. `inscribe uninstall --agent NAME` removes only Inscribe's hooks. Agents:
 `claude-code` (default settings `~/.claude/settings.json`), `codex`
-(`~/.codex/hooks.json`) and `gemini` (`~/.gemini/settings.json`). See
-[docs/agents.md](docs/agents.md) for what each one supports.
+(`~/.codex/hooks.json`) and `gemini` (`~/.gemini/settings.json`).
 
 ## Privacy defaults
 

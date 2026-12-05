@@ -4,3 +4,10 @@ bin/
 *.db-shm
 bench/.cache/
 dist/
+
+# Local issue tracker and specs
+.scratch/
+
+# Docs stay local
+/docs/
+.agents/docs/
